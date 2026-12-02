@@ -143,8 +143,8 @@ def render_dashboard() -> None:
         )
 
     with col_b2:
-        col_sub1, col_sub2, col_sub3, col_sub4, col_sub5 = st.columns(
-            [1.0, 1.1, 1.4, 1.2, 0.9], vertical_alignment="center"
+        col_sub1, col_sub2, col_sub3, col_sub4, col_sub5, col_sub6 = st.columns(
+            [0.95, 1.0, 1.25, 1.1, 1.05, 0.85], vertical_alignment="center"
         )
         with col_sub1:
             st.html(
@@ -173,6 +173,11 @@ def render_dashboard() -> None:
                 st.rerun()
 
         with col_sub5:
+            if st.button("📡 Monitoring", type="secondary", width="stretch", key="btn_open_drift_monitoring"):
+                st.session_state["app_level"] = "drift_monitoring"
+                st.rerun()
+
+        with col_sub6:
             if st.button("← Accueil", type="secondary", width="stretch", key="btn_return_landing"):
                 st.session_state["app_level"] = "landing"
                 st.rerun()

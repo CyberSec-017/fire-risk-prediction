@@ -64,6 +64,10 @@ def render_landing_page() -> None:
                      width="stretch", key="btn_explore_batch"):
             st.session_state["app_level"] = "batch"
             st.rerun()
+        if st.button("📡 Monitoring de dérive des données", type="secondary",
+                     width="stretch", key="btn_explore_drift_monitoring"):
+            st.session_state["app_level"] = "drift_monitoring"
+            st.rerun()
 
     # -------------------------------------------------------------------------
     # Three Pillars of Environmental Intelligence

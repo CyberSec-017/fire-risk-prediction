@@ -53,6 +53,11 @@ PAGE_CONFIGS = [
         "description": "Scoring par lots avec validation stricte et export des résultats",
     },
     {
+        "id": "drift_monitoring",
+        "label": "📡 Monitoring modèle",
+        "description": "Dérive des données entrantes : KS, PSI et rapport de monitoring",
+    },
+    {
         "id": "about",
         "label": "ℹ️ Méthodologie",
         "description": "Protocole scientifique, sources de données et modèle",

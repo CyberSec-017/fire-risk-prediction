@@ -21,6 +21,7 @@ The project integrates data from [NASA FIRMS](https://firms.modaps.eosdis.nasa.g
 - [Prediction-First Landing Page](#prediction-first-landing-page)
 - [Next-Generation Interface — FireWatch AI UI V2](#next-generation-interface--firewatch-ai-ui-v2)
 - [Batch CSV Inference](#batch-csv-inference)
+- [Model Monitoring — Data Drift Detection](#model-monitoring--data-drift-detection)
 - [Wildfire Impact Assessment](#wildfire-impact-assessment)
 - [Model Evaluation Notebook](#model-evaluation-notebook)
 - [Scientific Project Report](#scientific-project-report)
@@ -640,11 +641,11 @@ The cockpit provides six specialized analytical views accessible via the horizon
 5. **Fire Predictions Cockpit (`ui_v2/pages/fire_predictions.py`):** Standalone satellite fire risk prediction cockpit for point inference and scenario comparison.
 6. **Methodology & About (`ui_v2/pages/about.py`):** Comprehensive model card transparency, mathematical explanations, and legal cartographic attributions.
 
-The same navigation shell also exposes three cross-cutting sections documented below: interactive EDA and data quality (`ui_v2/pages/eda.py`), statistical validation and benchmark (`ui_v2/pages/statistics.py`), and CSV batch inference (`ui_v2/pages/batch.py`).
+The same navigation shell also exposes four cross-cutting sections documented below: interactive EDA and data quality (`ui_v2/pages/eda.py`), statistical validation and benchmark (`ui_v2/pages/statistics.py`), CSV batch inference (`ui_v2/pages/batch.py`), and model data-drift monitoring (`ui_v2/pages/drift_monitoring.py`).
 
 ### Technical Architecture & State Management
 
-- **Master Router (`app.py`):** Routes between the landing page, satellite cockpit, EDA, statistical validation and batch inference based on `st.session_state["app_level"]`.
+- **Master Router (`app.py`):** Routes between the landing page, satellite cockpit, EDA, statistical validation, batch inference and data-drift monitoring based on `st.session_state["app_level"]`.
 - **Sub-Page Navigation:** Within the cockpit, pages are activated via `st.session_state["current_page"]` without hard page reloads.
 - **Design System (`ui_v2/styles/theme.css`):** Custom *Geoaether* dark aesthetic with high-contrast typography, refined translucent cards, accessible interactive states, and consistent risk-band color accents.
 - **Modular Components (`ui_v2/components/`):**
@@ -691,6 +692,77 @@ Rejected rows receive neither a probability nor a risk category, so they can be 
 The explainability tab documents why SHAP is not a hard dependency: `TreeExplainer` does not support the deployed isotonic-calibrated wrapper, and applying it to the inner tree would explain pre-calibration margins rather than the displayed probability. The view instead offers a local one-feature sensitivity for a selected valid row and the existing global permutation-importance figure. Both are explicitly labeled **non-causal**; they describe model behavior, not meteorological causes of a fire.
 
 **Important:** a predicted risk is a model estimate based on historical detections and weather. It is not an observed fire, a confirmed wildfire occurrence, a burned-area measurement, or an official alert.
+
+---
+
+## Model Monitoring — Data Drift Detection
+
+The **📡 Monitoring de dérive des données** page compares the distribution of the 20 production features between a historical reference and an incoming CSV. It never retrains, replaces, or modifies `models/fire_model.joblib` or `models/model_card.json`, and it never changes existing predictions or thresholds. The pure logic lives in `src/data_drift.py`; `dashboard/drift_monitoring_view.py` only renders the Streamlit workflow.
+
+### What data drift is
+
+Data drift is a change in the distribution of model **inputs** between the reference period and newer observations — for example a hotter or drier season, a different sensor calibration, or a different spatial coverage. It is an early-warning signal, not a verdict on model quality.
+
+Data drift does **not** prove that prediction quality decreased:
+
+- the relationship between features and the target may still hold;
+- concept drift (a changed feature → target relationship) needs reliable labels;
+- performance degradation requires new ground-truth outcomes;
+- prediction drift and feature drift are different concepts;
+- KS significance depends on sample size, and PSI thresholds are heuristics.
+
+### Opening the page
+
+Three entry points are wired into UI V2:
+
+- the landing page button **📡 Monitoring de dérive des données**;
+- the cockpit action **📡 Monitoring**;
+- the horizontal navbar entry **📡 Monitoring modèle**.
+
+### Reference dataset
+
+The default reference is `data/processed/fire_panel.parquet`, restricted to the model's training years (`date.year < model_card.val_year`, i.e. 2018–2020). Two alternatives are offered as sensitivity checks:
+
+| Split | Period | Meaning |
+|---|---|---|
+| `train` (default) | 2018–2020 | Period the shipped model was trained on |
+| `train_val` | 2018–2021 | Training plus calibration/validation year |
+| `full_panel` | 2018–2024 | Entire processed historical panel |
+
+The panel is a **project artifact** (NASA POWER reanalysis + NASA FIRMS detections), not a copy of an external production feed. Its provenance and selection rule are shown on the page and recorded in every exported report. It does not guarantee that future production inputs will look the same.
+
+### Uploading incoming data
+
+Upload a CSV whose columns match the 20 features in `models/model_card.json` (column order is flexible, names must match exactly). Every value must be numeric and finite. Validation is strict and per feature:
+
+- missing, blank, non-numeric, infinite, or NaN cells become invalid for that feature and are **excluded**, never imputed;
+- rows excluded at dataset level (complete-case) and per-feature counts are reported explicitly;
+- a missing required column marks that feature `Invalid` and the dataset `Invalide`;
+- there is no scaling, no fabricated value, and no fallback.
+
+### Interpreting KS and PSI
+
+- **Kolmogorov–Smirnov (KS):** compares the two empirical cumulative distributions. It answers *"is there a statistically detectable difference?"* P-values are corrected across the 20 simultaneous tests with the Benjamini–Hochberg procedure to limit false positives. With very large reference samples, even tiny, practically irrelevant differences can be significant.
+- **Population Stability Index (PSI):** quantifies the *magnitude* of the shift on reference-derived quantile bins. Zero-frequency bins are smoothed with a small epsilon and renormalised, so PSI stays finite without inventing observations. The defaults are heuristic: `< 0.1` low, `0.1–0.25` moderate, `≥ 0.25` marked. Both thresholds are configurable in the sidebar.
+- **Jensen–Shannon (JS):** an auxiliary shape-difference indicator, not a decision rule.
+
+The page keeps statistical significance distinct from practical magnitude:
+
+| Status | Rule |
+|---|---|
+| `Shift Detected` | PSI ≥ alert threshold |
+| `Potential Drift` | PSI ≥ warning threshold, or a significant KS when PSI is unavailable (e.g. constant reference) |
+| `Stable` | PSI below warning, even if KS is significant (limited practical magnitude) |
+| `Insufficient Data` | fewer than 30 valid values, or metrics not computable |
+| `Invalid` | required feature missing from a dataset |
+
+A significant KS result with low PSI is reported as a caveat on a `Stable` feature rather than as drift.
+
+### Report and exports
+
+The monitoring report contains the overall status, five summary metrics, a sortable/filterable per-feature table, reference-vs-incoming Plotly distributions, and two exports: a feature-level CSV (UTF-8 BOM) and the complete JSON report. Both are deterministic for the same inputs and contain the reference selection, validation counts, thresholds, feature hash and explicit limitations.
+
+**Important:** drift monitoring describes input distributions only. It is not a performance guarantee, an accuracy score, or a substitute for labelled field evaluation.
 
 ---
 
@@ -833,8 +905,8 @@ fire-risk-prediction/
 │   ├── evaluate_rolling.py
 │   ├── features_v2.py           # experimental feature engineering V2
 │   ├── compare_features_v2.py   # comparative feature evaluation pipeline
-│   └── batch_inference.py       # CSV validation, production scoring, export
-│
+│   ├── batch_inference.py       # CSV validation, production scoring, export
+│   └── data_drift.py            # pure KS/PSI/JS data-drift detection engine
 ├── ui_v2/                       # next-generation UI V2 application
 │   ├── __init__.py
 │   ├── landing.py               # Level 1: executive welcome & landing page
@@ -856,6 +928,7 @@ fire-risk-prediction/
 │   │   ├── eda.py               # interactive data quality and EDA
 │   │   ├── statistics.py        # statistical tests and benchmark
 │   │   ├── batch.py             # batch CSV inference page
+│   │   ├── drift_monitoring.py  # model data-drift monitoring page
 │   │   └── about.py             # model card & cartographic attributions
 │   └── styles/
 │       └── theme.css            # Geoaether dark theme stylesheet
@@ -869,7 +942,8 @@ fire-risk-prediction/
 │   ├── data_loader.py
 │   ├── model_loader.py
 │   ├── predictor.py             # Streamlit-free prediction helpers
-│   └── batch_view.py            # batch CSV workflow and explanations
+│   ├── batch_view.py            # batch CSV workflow and explanations
+│   └── drift_monitoring_view.py # data-drift monitoring workflow and exports
 │
 ├── pages/
 │   ├── 1_📊_Overview.py
@@ -942,6 +1016,8 @@ fire-risk-prediction/
 │   ├── test_tune_classifiers.py
 │   ├── test_batch_inference.py
 │   ├── test_batch_view.py
+│   ├── test_data_drift.py
+│   ├── test_drift_monitoring_view.py
 │   ├── test_project_docs.py
 │   └── test_impact_*.py
 │
@@ -1137,10 +1213,11 @@ python -m pytest -q
 ```
 
 `pyproject.toml` points a bare `pytest` at `tests/`. The validated environment
-reports **443 passed, 1 warning** with `python -m pytest -q`. The only
+reports **467 passed, 1 warning** with `python -m pytest -q`. The only
 warning is a pre-existing pandas `dayofyear` deprecation in `src/build_panel.py`.
 
 - **Batch inference (10 tests):** CSV schema validation, missing/invalid/out-of-range rejection, production scoring, export contents, AppTest upload/download and navigation.
+- **Data drift monitoring (24 tests):** KS/PSI/JS correctness, Benjamini–Hochberg adjustment, zero-frequency bin smoothing, missing/invalid/infinite handling, constant and empty datasets, feature-order preservation, report serialization, CSV export, and AppTest upload/navigation workflows.
 - **Documentation and reproducibility (5 tests):** PDF page count, Docker contents, current README paths, required artifacts and pinned production hashes.
 - **Core & UI V2 suite:** Core model routines, probability calibration, Feature Engineering V2, UI V2 workflows, classifier cross-validation, dashboard components and accessibility checks.
 - **Impact suite:** Geospatial boundary integrity and layer validation; `tests/test_impact_build_script.py` additionally needs the optional impact dependencies.
